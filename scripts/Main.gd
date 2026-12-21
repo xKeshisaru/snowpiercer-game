@@ -1,124 +1,160 @@
 extends Node2D
 
-enum GameState { PLAYING, WON, LOST }
+const SAVE_PATH := "user://last_car_save.json"
+const OFFLINE_CAP_SECONDS := 28800.0
+const SAVE_INTERVAL := 5.0
+const GOAL_FUEL := 1000.0
 
-const PLAYER_SPEED := 220.0
-const PLAYER_RADIUS := 14.0
-const FUEL_RADIUS := 10.0
-const ENEMY_RADIUS := 16.0
-const FUEL_TOTAL := 3
-const CAR_RECT := Rect2(40, 100, 880, 340)
-const EXIT_RECT := Rect2(850, 220, 60, 100)
-
-var player_position := Vector2(100, 270)
-var fuel_positions := [Vector2(300, 180), Vector2(580, 370), Vector2(730, 170)]
-var collected := [false, false, false]
-var enemies := [
-	{"position": Vector2(420, 140), "speed": 78.0},
-	{"position": Vector2(620, 260), "speed": 92.0},
-	{"position": Vector2(760, 390), "speed": 70.0},
-]
-var health := 3
-var invulnerability := 0.0
-var game_state := GameState.PLAYING
+var fuel := 0.0
+var total_fuel := 0.0
+var furnace_level := 0
+var boiler_level := 0
+var exchanger_level := 0
 var snow_time := 0.0
+var save_timer := 0.0
+var offline_message := ""
+var offline_message_time := 0.0
+
+var upgrade_names := ["Furnace", "Boiler", "Heat exchanger"]
+var upgrade_effects := ["+1 fuel/sec", "+3 fuel/sec", "+20% production"]
+var upgrade_rects := [
+	Rect2(50, 300, 260, 140),
+	Rect2(350, 300, 260, 140),
+	Rect2(650, 300, 260, 140),
+]
 
 
 func _ready() -> void:
+	_load_game()
 	queue_redraw()
 
 
-func _unhandled_input(event: InputEvent) -> void:
-	if event is InputEventKey and event.pressed and event.keycode == KEY_R:
-		_reset_game()
+func _exit_tree() -> void:
+	_save_game()
 
 
 func _process(delta: float) -> void:
 	snow_time += delta
-	if game_state == GameState.PLAYING:
-		_update_player(delta)
-		_update_enemies(delta)
-		_update_fuel()
-		_check_exit()
-	invulnerability = max(invulnerability - delta, 0.0)
+	var produced := _production_rate() * delta
+	fuel += produced
+	total_fuel += produced
+	save_timer += delta
+	if save_timer >= SAVE_INTERVAL:
+		save_timer = 0.0
+		_save_game()
+	offline_message_time = max(offline_message_time - delta, 0.0)
 	queue_redraw()
 
 
-func _update_player(delta: float) -> void:
-	var direction := Vector2.ZERO
-	if Input.is_key_pressed(KEY_LEFT) or Input.is_key_pressed(KEY_A):
-		direction.x -= 1.0
-	if Input.is_key_pressed(KEY_RIGHT) or Input.is_key_pressed(KEY_D):
-		direction.x += 1.0
-	if Input.is_key_pressed(KEY_UP) or Input.is_key_pressed(KEY_W):
-		direction.y -= 1.0
-	if Input.is_key_pressed(KEY_DOWN) or Input.is_key_pressed(KEY_S):
-		direction.y += 1.0
-
-	if direction.length_squared() > 0.0:
-		player_position += direction.normalized() * PLAYER_SPEED * delta
-	_clamp_player_position()
-
-
-func _update_enemies(delta: float) -> void:
-	for enemy in enemies:
-		var enemy_position: Vector2 = enemy["position"]
-		var to_player := player_position - enemy_position
-		if to_player.length_squared() > 0.01:
-			enemy_position += to_player.normalized() * float(enemy["speed"]) * delta
-		enemy_position.x = clamp(enemy_position.x, CAR_RECT.position.x + 20.0, CAR_RECT.end.x - 20.0)
-		enemy_position.y = clamp(enemy_position.y, CAR_RECT.position.y + 20.0, CAR_RECT.end.y - 20.0)
-		enemy["position"] = enemy_position
-
-		if invulnerability <= 0.0 and player_position.distance_to(enemy_position) < PLAYER_RADIUS + ENEMY_RADIUS:
-			health -= 1
-			invulnerability = 1.2
-			var away := (player_position - enemy_position).normalized()
-			if away.length_squared() == 0.0:
-				away = Vector2.LEFT
-			player_position += away * 36.0
-			_clamp_player_position()
-			if health <= 0:
-				game_state = GameState.LOST
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
+		for i in range(upgrade_rects.size()):
+			if upgrade_rects[i].has_point(event.position):
+				_buy_upgrade(i)
+	elif event is InputEventKey and event.pressed:
+		match event.keycode:
+			KEY_1:
+				_buy_upgrade(0)
+			KEY_2:
+				_buy_upgrade(1)
+			KEY_3:
+				_buy_upgrade(2)
+			KEY_R:
+				if event.shift_pressed:
+					_reset_progress()
 
 
-func _update_fuel() -> void:
-	for i in range(fuel_positions.size()):
-		if not collected[i] and player_position.distance_to(fuel_positions[i]) < PLAYER_RADIUS + FUEL_RADIUS + 4.0:
-			collected[i] = true
-
-
-func _check_exit() -> void:
-	if _fuel_count() == FUEL_TOTAL and EXIT_RECT.has_point(player_position):
-		game_state = GameState.WON
-
-
-func _clamp_player_position() -> void:
-	player_position.x = clamp(player_position.x, CAR_RECT.position.x + 20.0, CAR_RECT.end.x - 20.0)
-	player_position.y = clamp(player_position.y, CAR_RECT.position.y + 20.0, CAR_RECT.end.y - 20.0)
-
-
-func _fuel_count() -> int:
-	var count := 0
-	for value in collected:
-		if value:
-			count += 1
-	return count
-
-
-func _reset_game() -> void:
-	player_position = Vector2(100, 270)
-	collected = [false, false, false]
-	enemies = [
-		{"position": Vector2(420, 140), "speed": 78.0},
-		{"position": Vector2(620, 260), "speed": 92.0},
-		{"position": Vector2(760, 390), "speed": 70.0},
-	]
-	health = 3
-	invulnerability = 0.0
-	game_state = GameState.PLAYING
-	snow_time = 0.0
+func _buy_upgrade(index: int) -> void:
+	var cost := _upgrade_cost(index)
+	if fuel < cost:
+		return
+	fuel -= cost
+	match index:
+		0:
+			furnace_level += 1
+		1:
+			boiler_level += 1
+		2:
+			exchanger_level += 1
+	_save_game()
 	queue_redraw()
+
+
+func _upgrade_cost(index: int) -> float:
+	var base_cost: float = [20.0, 100.0, 250.0][index]
+	var multiplier: float = [1.55, 1.65, 2.0][index]
+	return base_cost * pow(multiplier, _upgrade_level(index))
+
+
+func _upgrade_level(index: int) -> int:
+	match index:
+		0:
+			return furnace_level
+		1:
+			return boiler_level
+		2:
+			return exchanger_level
+	return 0
+
+
+func _production_rate() -> float:
+	var base := 1.0 + furnace_level + boiler_level * 3.0
+	return base * (1.0 + exchanger_level * 0.2)
+
+
+func _reset_progress() -> void:
+	fuel = 0.0
+	total_fuel = 0.0
+	furnace_level = 0
+	boiler_level = 0
+	exchanger_level = 0
+	offline_message = ""
+	offline_message_time = 0.0
+	_save_game()
+	queue_redraw()
+
+
+func _save_game() -> void:
+	var data := {
+		"fuel": fuel,
+		"total_fuel": total_fuel,
+		"furnace_level": furnace_level,
+		"boiler_level": boiler_level,
+		"exchanger_level": exchanger_level,
+		"last_saved": Time.get_unix_time_from_system(),
+	}
+	var file := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+	if file != null:
+		file.store_string(JSON.stringify(data))
+
+
+func _load_game() -> void:
+	if not FileAccess.file_exists(SAVE_PATH):
+		return
+	var file := FileAccess.open(SAVE_PATH, FileAccess.READ)
+	if file == null:
+		return
+	var data = JSON.parse_string(file.get_as_text())
+	if typeof(data) != TYPE_DICTIONARY:
+		return
+	fuel = float(data.get("fuel", 0.0))
+	total_fuel = float(data.get("total_fuel", 0.0))
+	furnace_level = int(data.get("furnace_level", 0))
+	boiler_level = int(data.get("boiler_level", 0))
+	exchanger_level = int(data.get("exchanger_level", 0))
+	var now := Time.get_unix_time_from_system()
+	var last_saved := float(data.get("last_saved", now))
+	var elapsed := clamp(now - last_saved, 0.0, OFFLINE_CAP_SECONDS)
+	if elapsed > 1.0:
+		var offline_fuel := _production_rate() * elapsed
+		fuel += offline_fuel
+		total_fuel += offline_fuel
+		offline_message = "Welcome back: +%d fuel" % int(offline_fuel)
+		offline_message_time = 8.0
+
+
+func _label(font: Font, at: Vector2, text: String, size: int, color: Color) -> void:
+	draw_string(font, at, text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, color)
 
 
 func _draw() -> void:
@@ -130,42 +166,30 @@ func _draw() -> void:
 		draw_circle(Vector2(snow_x, snow_y), 2.0, Color(0.7, 0.8, 0.9, 0.35))
 		draw_circle(Vector2(960.0 - snow_x, 470.0 + fmod(i * 31.0, 50.0)), 2.0, Color(0.7, 0.8, 0.9, 0.35))
 
-	draw_rect(CAR_RECT, Color("243442"), true)
-	draw_rect(CAR_RECT, Color("8aa0b4"), false, 4.0)
-	for x in range(100, 900, 100):
-		draw_line(Vector2(x, 110), Vector2(x, 430), Color("2d4354"), 2.0)
-
-	var fuel_count := _fuel_count()
-	var exit_open := fuel_count == FUEL_TOTAL
-	draw_rect(EXIT_RECT, Color("3d7a4f") if exit_open else Color("5a3540"), true)
-	draw_rect(EXIT_RECT, Color("b8f5c8") if exit_open else Color("d08a96"), false, 3.0)
-
-	for i in range(fuel_positions.size()):
-		if not collected[i]:
-			draw_circle(fuel_positions[i], FUEL_RADIUS, Color("f2c14e"))
-			draw_circle(fuel_positions[i], FUEL_RADIUS + 5.0, Color(0.95, 0.76, 0.31, 0.25), false, 2.0)
-
-	for enemy in enemies:
-		var enemy_position: Vector2 = enemy["position"]
-		draw_circle(enemy_position, ENEMY_RADIUS, Color("b84a5a"))
-		draw_circle(enemy_position, ENEMY_RADIUS + 4.0, Color(0.72, 0.29, 0.35, 0.25), false, 2.0)
-
-	if invulnerability <= 0.0 or int(invulnerability * 10.0) % 2 == 0:
-		draw_circle(player_position, PLAYER_RADIUS, Color("e8f1f5"))
-		draw_circle(player_position + Vector2(4, -4), 4.0, Color("8aa0b4"))
-
 	var font := ThemeDB.fallback_font
-	draw_string(font, Vector2(50, 55), "LAST CAR", HORIZONTAL_ALIGNMENT_LEFT, -1, 26, Color("e8f1f5"))
-	var objective := "Reach the green exit"
-	if fuel_count < FUEL_TOTAL:
-		objective = "Collect fuel cells (%d/%d)" % [fuel_count, FUEL_TOTAL]
-	draw_string(font, Vector2(50, 85), objective, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color("b8c7d1"))
-	draw_string(font, Vector2(700, 55), "Health: %d" % health, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color("e8f1f5"))
-	draw_string(font, Vector2(50, 490), "Move: WASD / arrows    Restart: R", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color("8aa0b4"))
+	_label(font, Vector2(50, 55), "LAST CAR IDLE", 26, Color("e8f1f5"))
+	_label(font, Vector2(50, 105), "Fuel: %d" % int(fuel), 32, Color("f2c14e"))
+	_label(font, Vector2(50, 140), "Production: %.1f fuel/sec" % _production_rate(), 18, Color("b8c7d1"))
+	_label(font, Vector2(50, 170), "Furnace %d    Boiler %d    Exchanger %d" % [furnace_level, boiler_level, exchanger_level], 16, Color("8aa0b4"))
 
-	if game_state != GameState.PLAYING:
-		draw_rect(Rect2(0, 0, 960, 540), Color(0.02, 0.05, 0.07, 0.78), true)
-		var title := "YOU ESCAPED" if game_state == GameState.WON else "THE COLD TOOK YOU"
-		var title_color := Color("b8f5c8") if game_state == GameState.WON else Color("d08a96")
-		draw_string(font, Vector2(300, 260), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 42, title_color)
-		draw_string(font, Vector2(350, 300), "Press R to play again", HORIZONTAL_ALIGNMENT_LEFT, -1, 20, Color("e8f1f5"))
+	if offline_message_time > 0.0:
+		_label(font, Vector2(50, 200), offline_message, 18, Color("b8f5c8"))
+
+	_label(font, Vector2(50, 225), "Lifetime fuel: %d / %d" % [int(total_fuel), int(GOAL_FUEL)], 16, Color("b8c7d1"))
+	var progress := clamp(total_fuel / GOAL_FUEL, 0.0, 1.0)
+	draw_rect(Rect2(50, 235, 860, 20), Color("1b2833"), true)
+	draw_rect(Rect2(50, 235, 860.0 * progress, 20), Color("f2c14e"), true)
+
+	for i in range(upgrade_rects.size()):
+		var rect: Rect2 = upgrade_rects[i]
+		var cost := _upgrade_cost(i)
+		var affordable := fuel >= cost
+		draw_rect(rect, Color("2d4354") if affordable else Color("1b2833"), true)
+		draw_rect(rect, Color("8aa0b4") if affordable else Color("405464"), false, 2.0)
+		_label(font, rect.position + Vector2(15, 30), upgrade_names[i], 20, Color("e8f1f5"))
+		_label(font, rect.position + Vector2(15, 58), upgrade_effects[i], 16, Color("b8c7d1"))
+		_label(font, rect.position + Vector2(15, 88), "Level: %d" % _upgrade_level(i), 16, Color("b8c7d1"))
+		_label(font, rect.position + Vector2(15, 118), "Cost: %d fuel  [%d]" % [int(cost), i + 1], 16, Color("f2c14e") if affordable else Color("8aa0b4"))
+
+	_label(font, Vector2(50, 500), "Click an upgrade or press 1 / 2 / 3. Progress saves automatically.", 16, Color("8aa0b4"))
+	_label(font, Vector2(50, 525), "Offline production is capped at 8 hours. Shift+R resets progress.", 16, Color("8aa0b4"))
