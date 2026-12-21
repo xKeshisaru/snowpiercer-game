@@ -2,7 +2,7 @@
 config_version=5
 
 [application]
-config/name="Last Car Prototype"
+config/name="Last Car"
 run/main_scene="res://scenes/Main.tscn"
 config/features=PackedStringArray("4.2", "GL Compatibility")
 
